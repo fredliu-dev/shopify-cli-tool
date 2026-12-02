@@ -159,16 +159,18 @@ export function registerConfigIpc() {
     }
   })
 
-  // 读取目标目录的 init 状态
+  // 读取目标目录的 init 状态（附带 dev 环境 domain：初始化页拼「商店 pages 管理页」跳转链接用）
   ipcMain.handle('config:initStatus', async (_evt, dir) => {
     const target = join(dir, THEME_FILE)
     if (!existsSync(target)) return { exists: false }
     let hasDevDomain = false
+    let domain = ''
     try {
       const parsed = parse(readFileSync(target, 'utf8'))
-      hasDevDomain = !!parsed.environments?.dev?.domain
+      domain = String(parsed.environments?.dev?.domain || '')
+      hasDevDomain = !!domain
     } catch {}
-    return { exists: true, hasDevDomain }
+    return { exists: true, hasDevDomain, domain }
   })
 
   // 新建 shopify.theme.toml（文件不存在分支）；tapd 为初始化弹窗关联的工单链接（写 dev 环境 _tapd）

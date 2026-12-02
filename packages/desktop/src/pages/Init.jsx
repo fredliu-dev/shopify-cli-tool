@@ -2,13 +2,13 @@ import React, { useEffect, useState } from 'react'
 import { Button, Typography, App, Card, Input, Space, Select, Form, Alert } from 'antd'
 import WorkItemSelect from '../components/WorkItemSelect.jsx'
 
-const { Title, Text } = Typography
+const { Title, Text, Link: ALink } = Typography
 
 export default function Init() {
   const { message } = App.useApp()
   const [dir, setDir] = useState('')
   const [templates, setTemplates] = useState([])
-  const [status, setStatus] = useState(null) // { exists, hasDevDomain }
+  const [status, setStatus] = useState(null) // { exists, hasDevDomain, domain }
   const [form] = Form.useForm()
   const [loading, setLoading] = useState(false)
 
@@ -25,6 +25,9 @@ export default function Init() {
     setDir(res.dir)
     setStatus(await window.api.config.initStatus(res.dir))
   }
+
+  // dev 环境域名（如 xxx.myshopify.com）→ store 子域，拼 Pages 管理页链接；无域名不显示链接
+  const storePrefix = status?.domain ? String(status.domain).split('.')[0] : ''
 
   const submit = async (vals) => {
     if (!dir) {
@@ -91,7 +94,26 @@ export default function Init() {
                 <Form.Item name="port" label="port" rules={[{ pattern: /^\d+$/, message: '需为数字' }]}>
                   <Input />
                 </Form.Item>
-                <Form.Item name="previewKey" label="preview_key（新页面需填）">
+                <Form.Item
+                  name="previewKey"
+                  label="preview_key（新页面需填）"
+                  extra={
+                    storePrefix ? (
+                      <ALink
+                        style={{ fontSize: 12 }}
+                        onClick={() =>
+                          window.api.shell.openExternal(
+                            `https://admin.shopify.com/store/${storePrefix}/pages`,
+                          )
+                        }
+                      >
+                        打开 {status.domain} 的 Pages 管理页 ↗
+                      </ALink>
+                    ) : (
+                      '选择目录后可从此跳转商店 Pages 管理页'
+                    )
+                  }
+                >
                   <Input />
                 </Form.Item>
                 <Form.Item name="previewPath" label="网页路径（选填）" extra="如 /pages/back-to-school-sale；无 preview_key 时拼到预览/开发链接，编辑器链接挂 previewPath 参数">

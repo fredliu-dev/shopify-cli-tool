@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react'
 import { Select, Form, Input, Button, Typography, App, Card, Space } from 'antd'
 
-const { Title } = Typography
+const { Title, Link: ALink } = Typography
 
 export default function Edit() {
   const { message } = App.useApp()
   const [rows, setRows] = useState([])
   const [id, setId] = useState(null)
+  const [store, setStore] = useState('') // 当前选中项目的 store（拼 Pages 管理页链接用）
   const [form] = Form.useForm()
 
   useEffect(() => {
@@ -26,6 +27,7 @@ export default function Edit() {
         port: String(p.port ?? ''),
         description: p.description ?? '',
       })
+      setStore(p.store || '')
     }
   }
 
@@ -64,7 +66,24 @@ export default function Edit() {
             <Form.Item name="theme" label="theme">
               <Input />
             </Form.Item>
-            <Form.Item name="previewKey" label="preview_key">
+            <Form.Item
+              name="previewKey"
+              label="preview_key"
+              extra={
+                store ? (
+                  <ALink
+                    style={{ fontSize: 12 }}
+                    onClick={() =>
+                      window.api.shell.openExternal(
+                        `https://admin.shopify.com/store/${String(store).split('.')[0]}/pages`,
+                      )
+                    }
+                  >
+                    打开 {store} 的 Pages 管理页 ↗
+                  </ALink>
+                ) : null
+              }
+            >
               <Input />
             </Form.Item>
             <Form.Item name="port" label="port" rules={[{ pattern: /^\d+$/, message: '需为数字' }]}>

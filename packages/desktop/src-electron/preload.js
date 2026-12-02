@@ -164,6 +164,9 @@ contextBridge.exposeInMainWorld('api', {
     comments: (opts) => ipcRenderer.invoke('tapd:comments', opts),
     addComment: (opts) => ipcRenderer.invoke('tapd:addComment', opts),
     updateComment: (opts) => ipcRenderer.invoke('tapd:updateComment', opts),
+    // 导出 CSV：先选存储位置（弹原生保存框），渲染层组装好内容后再落盘
+    exportPickPath: (opts) => ipcRenderer.invoke('tapd:exportPickPath', opts),
+    exportWriteCsv: (opts) => ipcRenderer.invoke('tapd:exportWriteCsv', opts),
     // 实时同步（主进程增量轮询）：start 建立基线（全量加载成功后）/ pause-resume 随页面与
     // 窗口可见性启停 / stop 页面卸载停表；onChanged 推增量工单 { workspaceId, items:[{type,item}], at }，
     // onSync 推调度状态（连续失败自动暂停等）。返回值均为取消订阅函数

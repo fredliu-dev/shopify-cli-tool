@@ -417,6 +417,20 @@ export default {
       }
 
       const total = imageFiles.length
+      // 命名：{项目名}-{原文件名}-{时间戳}{ext}。每张都带时间戳（到秒），文件夹里按名称排序
+      // 即处理时间顺序；重复跑时按「项目名-原文件名-」前缀在输出目录里查已处理记录，
+      // 处理过的原图直接跳过（不重处理、不产生新文件）
+      const ts = new Date()
+      const timestamp = `${ts.getFullYear()}${String(ts.getMonth() + 1).padStart(2, '0')}${String(ts.getDate()).padStart(2, '0')}-${String(ts.getHours()).padStart(2, '0')}${String(ts.getMinutes()).padStart(2, '0')}${String(ts.getSeconds()).padStart(2, '0')}`
+      // 输出目录里已处理过的「项目名-原文件名」集合：文件名形如 {base}-{8位日期}-{6位时间}{ext}，
+      // 用正则剥掉末尾时间戳段得到 base（重复跑判定用）
+      const STAMP_RE = /-\d{8}-\d{6}$/
+      const processedBases = new Set(
+        (await readdir(outputDir))
+          .map((n) => n.replace(extname(n), ''))
+          .filter((n) => STAMP_RE.test(n))
+          .map((n) => n.replace(STAMP_RE, '')),
+      )
       const spinner = ora({
         text: `开始处理（裁剪: ${trim ? '是' : '否'}，webp: ${toWebp ? '是' : '否'}）`,
         color: 'cyan',
@@ -430,24 +444,20 @@ export default {
         const file = imageFiles[idx]
         const inputPath = join(currentDir, file)
         const ext = outputExtension(file, trim, toWebp)
-        const outputPath = join(
-          outputDir,
-          `${projectName}-${basename(file, extname(file))}${ext}`,
-        )
-
-        // 输出文件已存在则跳过
-        try {
-          await stat(outputPath)
+        const stem = basename(file, extname(file))
+        const base = `${projectName}-${stem}`
+        // 该原图处理过（输出目录已有「项目名-原文件名-时间戳」任意一条）→ 跳过
+        if (processedBases.has(base)) {
           skipCount++
-          spinner.text = `(${idx + 1}/${total}) 跳过已存在: ${file}`
+          spinner.text = `(${idx + 1}/${total}) 已处理过，跳过: ${file}`
           continue
-        } catch {
-          // 文件不存在，继续处理
         }
+        const outputPath = join(outputDir, `${base}-${timestamp}${ext}`)
 
         spinner.text = `(${idx + 1}/${total}) 处理中: ${file}`
         const res = await processImage(inputPath, outputPath, { trim, toWebp, tolerance })
         if (res.ok) {
+          processedBases.add(base)
           successCount++
         } else {
           skipCount++

@@ -24,6 +24,7 @@ import {
   Image,
   Input,
   Modal,
+  Pagination,
   Progress,
   Radio,
   ConfigProvider,
@@ -69,6 +70,41 @@ const TYPES = [
   { key: 'bug', label: '缺陷' },
   { key: 'task', label: '任务' },
 ]
+
+/* ---------------- 导出 CSV helpers ---------------- */
+
+// 从工单评论里解析测试得分（如「测试已无问题，最终得分，90分，优秀」→ '90'）。
+// 评论 description 支持 HTML，先去标签再匹配；所有评论拼在一起取首个命中，无命中返回 ''
+const SCORE_RE = /(最终)?得分[：:，,。]?\s*(\d+)\s*分/
+const parseScoreFromComments = (comments) => {
+  const text = (comments || [])
+    .map((c) => String(c.description || '').replace(/<[^>]+>/g, ' '))
+    .join('\n')
+  const m = text.match(SCORE_RE)
+  return m ? m[2] : ''
+}
+
+// CSV 单元格转义：包引号、内部引号翻倍（防逗号/引号/换行破坏列结构）
+const csvEscape = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`
+
+// 组装整份 CSV：\uFEFF BOM 前缀（Excel 识别 UTF-8 中文不乱码）+ 表头 + 数据行
+const buildCsv = (rows) =>
+  '\uFEFF' +
+  ['类型,工单名称,创建时间,完成时间,测试得分']
+    .concat(
+      rows.map((r) =>
+        [
+          TYPES.find((t) => t.key === r._type)?.label || r._type,
+          r.name || r.title || '',
+          String(r.created || '').slice(0, 10),
+          String(r.completed || '').slice(0, 10),
+          parseScoreFromComments(r._comments),
+        ]
+          .map(csvEscape)
+          .join(','),
+      ),
+    )
+    .join('\r\n')
 
 // 快速筛选项（统计卡片）：key 对应 bucketOf 的分类
 const BUCKETS = [
@@ -2603,28 +2639,112 @@ export default function TapdPage({ active = true }) {
     return list
   }, [items, bucket, bucketOf, keyword, monthKey])
 
-  // 树型表格：子单（story_id/parent_id 命中列表内的父单）挂到父行 children；父不在列表里
-  // （如「只看我的」时父需求是别人的）按引用补拉父单（parentExtras）作为父行，保证成树。
-  // 兜底：成环等异常数据挂不上树的平铺追加且不带 children，防无限嵌套 / 重复 key
+  // 分页基于「平铺命中数据」（filtered）而非树形顶层行数：先按页切片，切片内再建树。
+  // 树形折叠、父单补拉、实时同步只影响页内内容，不影响页数——修「两页跳一页」的根本方案
+  const PAGE_SIZE = 20
+  const [page, setPage] = useState(1)
+  const maxPage = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
+  const safePage = Math.min(page, maxPage) // 数据收缩（同步删行/筛选）时兜底夹在合法页码内
+  useEffect(() => {
+    setPage(1) // 筛选/项目变化回第一页
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bucket, statusFilter, iterationId, keyword, workspaceId, onlyMine])
+  useEffect(() => {
+    if (page > maxPage) setPage(maxPage)
+  }, [page, maxPage])
+  const pageItems = useMemo(
+    () => filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE),
+    [filtered, safePage],
+  )
+
+  /* ---------------- 导出 CSV（当前筛选命中的全部；逐条拉评论解析测试得分） ---------------- */
+
+  const [exportState, setExportState] = useState(null) // { current, total } | null：进度条数据源
+  const exportCancelRef = useRef(false)
+
+  const handleExportCsv = useCallback(async () => {
+    if (!filtered.length || exportState) return
+    // 快照当前筛选命中集：导出期间实时同步变更不影响本轮口径
+    const rows = filtered.map((it) => ({ ...it }))
+    const date = new Date().toISOString().slice(0, 10).replace(/-/g, '')
+    const pick = await window.api.tapd.exportPickPath({ filename: `TAPD工单_${wsName || workspaceId}_${date}.csv` })
+    if (!pick.ok) return // 用户取消或弹框失败：静默返回
+    exportCancelRef.current = false
+    setExportState({ current: 0, total: rows.length })
+    let failures = 0
+    try {
+      for (let i = 0; i < rows.length; i += 1) {
+        if (exportCancelRef.current) return // Modal 关闭 = 取消：不写文件
+        const it = rows[i]
+        let comments = []
+        try {
+          const res = await window.api.tapd.comments({ type: it._type, workspaceId, id: it.id })
+          if (!res.ok) throw new Error(res.error)
+          comments = res.data || []
+        } catch {
+          // 单条失败重试 1 次（限流抖动）；再失败得分留空不中断整轮
+          await new Promise((r) => setTimeout(r, 1000))
+          try {
+            const retry = await window.api.tapd.comments({ type: it._type, workspaceId, id: it.id })
+            if (retry.ok) comments = retry.data || []
+            else failures += 1
+          } catch {
+            failures += 1
+          }
+        }
+        rows[i]._comments = comments
+        setExportState({ current: i + 1, total: rows.length })
+        if (i < rows.length - 1) await new Promise((r) => setTimeout(r, 120)) // 页间 120ms 防限流（同列表翻页口径）
+      }
+      if (exportCancelRef.current) return
+      const write = await window.api.tapd.exportWriteCsv({ path: pick.path, csv: buildCsv(rows) })
+      if (!write.ok) {
+        message.error(write.error || '写入文件失败')
+        return
+      }
+      if (failures > 0) message.warning(`已导出 ${rows.length} 条（${failures} 条得分获取失败留空）`)
+      else message.success(`已导出 ${rows.length} 条`)
+    } finally {
+      setExportState(null)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filtered, exportState, workspaceId, wsName])
+
+  // 树型表格（每页切片内建树）：子单（story_id/parent_id 命中本页列表的）挂到父行 children；
+  // 父不在列表里（如「只看我的」时父需求是别人的）按引用补拉父单（parentExtras）作为父行，保证成树；
+  // 父在列表但另一页时子单平铺为本页根行（不跨页挂树）。兜底：成环等异常数据挂不上树的平铺
+  // 追加且不带 children，防无限嵌套 / 重复 key
   const [parentExtras, setParentExtras] = useState([]) // 补拉的父需求（不在主列表里的 story）
+  const [attemptedRefs, setAttemptedRefs] = useState(() => new Set()) // 已试拉过的父引用（失败的不再重拉，平铺兜底显示）
+  // 缺失父引用按「整个 filtered 列表」算、一次性拉全（不按页懒拉）：翻页时父单已就绪，
+  // 页内行数直接是最终值，不会「先平铺十几行、父单到位又变多」地闪
   const missingRefs = useMemo(() => {
-    const ids = new Set(filtered.map((it) => String(it.id)))
+    const allIds = new Set(filtered.map((it) => String(it.id)))
     const refs = new Set()
     filtered.forEach((it) => {
       const ref = String(it.story_id || it.parent_id || '').trim()
-      if (ref && ref !== '0' && ref !== String(it.id) && !ids.has(ref)) refs.add(ref)
+      if (ref && ref !== '0' && ref !== String(it.id) && !allIds.has(ref)) refs.add(ref)
     })
     return [...refs]
   }, [filtered])
-  const missingKey = missingRefs.join(',')
+  const fetchRefs = useMemo(() => missingRefs.slice(0, 30), [missingRefs]) // 封顶 30：防极端数据拉爆请求
+  const fetchKey = fetchRefs.join(',')
+  // 渲染期同步推导「待补拉」父引用：在拉取窗口内 && 未拉到 && 没试拉过。第一帧即生效（不依赖
+  // useEffect 时序），缺父的子行从出现起就不平铺，补拉完随树一起出现；拉失败的引用进入
+  // attemptedRefs 后平铺兜底显示，不丢数据；超出 30 封顶的引用不进窗口，直接平铺显示
+  const pendingRefs = useMemo(() => {
+    const resolved = new Set(parentExtras.map((p) => String(p.id)))
+    return new Set(fetchRefs.filter((r) => !resolved.has(r) && !attemptedRefs.has(r)))
+  }, [fetchRefs, parentExtras, attemptedRefs])
   useEffect(() => {
-    if (!workspaceId || !missingKey) {
+    if (!workspaceId || !fetchKey) {
       setParentExtras([])
+      setAttemptedRefs(new Set())
       return
     }
     let alive = true
     ;(async () => {
-      const refs = missingKey.split(',').slice(0, 30) // 封顶 30：防极端数据拉爆请求
+      const refs = fetchKey.split(',')
       const hits = []
       for (const ref of refs) {
         try {
@@ -2636,21 +2756,28 @@ export default function TapdPage({ active = true }) {
         if (!alive) return
         if (refs.indexOf(ref) < refs.length - 1) await new Promise((r) => setTimeout(r, 120))
       }
-      if (alive) setParentExtras(hits)
+      if (!alive) return
+      setParentExtras((prev) => {
+        const byId = new Map(prev.map((p) => [String(p.id), p]))
+        hits.forEach((h) => byId.set(String(h.id), h))
+        return [...byId.values()]
+      })
+      setAttemptedRefs((prev) => new Set([...prev, ...refs]))
     })()
     return () => {
       alive = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [missingKey, workspaceId])
+  }, [fetchKey, workspaceId])
   const treeData = useMemo(() => {
     const extra = parentExtras.filter((p) => !filtered.some((it) => String(it.id) === String(p.id)))
-    const pool = filtered.concat(extra)
+    const pool = pageItems.concat(extra)
     const byId = new Map(pool.map((it) => [String(it.id), it]))
     const kids = new Map()
     const roots = []
     pool.forEach((it) => {
       const ref = String(it.story_id || it.parent_id || '').trim()
+      if (pendingRefs.has(ref)) return // 待补拉父引用的子行先不出现（渲染期已同步判定，无闪烁）
       const pid = ref && ref !== '0' && ref !== String(it.id) && byId.has(ref) ? ref : null
       if (pid) {
         if (!kids.has(pid)) kids.set(pid, [])
@@ -2668,8 +2795,15 @@ export default function TapdPage({ active = true }) {
     const shown = new Set()
     const collect = (list) => list.forEach((it) => (shown.add(String(it.id)), it.children && collect(it.children)))
     collect(rows)
-    return rows.concat(pool.filter((it) => !shown.has(String(it.id)) && !parentExtras.some((p) => String(p.id) === String(it.id))))
-  }, [filtered, parentExtras])
+    return rows.concat(
+      pool.filter((it) => {
+        if (shown.has(String(it.id))) return false
+        if (parentExtras.some((p) => String(p.id) === String(it.id))) return false
+        const ref = String(it.story_id || it.parent_id || '').trim()
+        return !pendingRefs.has(ref)
+      }),
+    )
+  }, [filtered, pageItems, parentExtras, pendingRefs])
 
   // 展开态受控：父行默认全部展开；用户手动收起的父行记入 collapsedParents，
   // 实时同步增量更新（treeData 变化）后仍未展开的继续收起，新父行默认展开
@@ -2746,6 +2880,17 @@ export default function TapdPage({ active = true }) {
             </span>
           )
         },
+      },
+      {
+        title: '创建时间',
+        dataIndex: 'created',
+        width: 100,
+        // 取 created 的日期部分展示；按创建倒序的列表此列天然有序，次要色不抢视觉
+        render: (v) => (
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            {String(v || '').slice(0, 10) || '-'}
+          </Text>
+        ),
       },
       {
         title: '名称',
@@ -3127,11 +3272,21 @@ export default function TapdPage({ active = true }) {
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
             />
+            <Tooltip title={`导出当前筛选命中的 ${filtered.length} 条为 CSV（含从评论解析的测试得分）`}>
+              <Button
+                icon={<ExportOutlined />}
+                disabled={!filtered.length || !!exportState}
+                onClick={handleExportCsv}
+              >
+                导出CSV
+              </Button>
+            </Tooltip>
             <Text type="secondary" style={{ fontSize: 12 }}>
               共 {total} 条 · 已加载 {items.length} 条
               {(bucket !== 'all' || keyword.trim()) && filtered.length !== items.length
                 ? ` · 命中 ${filtered.length} 条`
                 : ''}
+              {pendingRefs.size > 0 ? ' · 父工单补拉中…' : ''}
             </Text>
           </Space>
           {/* 表格体内部滚动（scroll.y 按容器实测高度），分页固定在滚动区外不随内容滚走 */}
@@ -3166,7 +3321,7 @@ export default function TapdPage({ active = true }) {
                 },
               }}
               scroll={{ x: columns.reduce((s, c) => s + (c.width || 0), 0), y: tableBodyY }}
-              pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (n) => `共 ${n} 条` }}
+              pagination={false} // 分页走表格外的自研条：基于平铺数据算页数（树形行数会变，不能作为分页依据）
               locale={{ emptyText: loading ? '加载中…' : '暂无工单' }}
               onRow={(record) => ({
                 onClick: (e) => {
@@ -3178,6 +3333,19 @@ export default function TapdPage({ active = true }) {
               })}
               />
             </ConfigProvider>
+          </div>
+          {/* 分页条（基于平铺命中数据 filtered 算页数）：页数固定 = ceil(命中数/20)，
+              与顶栏「已加载」口径一致；树形折叠/父单补拉/实时同步只影响页内内容，页数不再跳变 */}
+          <div style={{ flex: 'none', display: 'flex', justifyContent: 'flex-end', paddingTop: 8 }}>
+            <Pagination
+              size="small"
+              current={safePage}
+              pageSize={PAGE_SIZE}
+              total={filtered.length}
+              showSizeChanger={false}
+              showTotal={(n) => `共 ${n} 条`}
+              onChange={setPage}
+            />
           </div>
           </div>
 
@@ -3269,6 +3437,26 @@ export default function TapdPage({ active = true }) {
           load(true) // core 已清缓存，force 重拉立即生效
         }}
       />
+      {/* 导出进度：逐条拉评论是慢工（限流下约 120ms+/条），Modal 关闭即取消导出 */}
+      <Modal
+        open={!!exportState}
+        title="正在导出工单"
+        footer={null}
+        maskClosable={false}
+        onCancel={() => {
+          exportCancelRef.current = true
+          setExportState(null)
+        }}
+        width={360}
+      >
+        <Progress
+          percent={exportState ? Math.round((exportState.current / exportState.total) * 100) : 0}
+          size="small"
+        />
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          {exportState ? `${exportState.current} / ${exportState.total} 条（拉取评论并解析测试得分）` : ''}
+        </Text>
+      </Modal>
     </div>
   )
 }

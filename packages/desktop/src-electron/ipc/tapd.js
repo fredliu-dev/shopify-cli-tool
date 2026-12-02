@@ -1,5 +1,6 @@
-import { BrowserWindow, ipcMain, protocol, session, shell } from 'electron'
+import { BrowserWindow, dialog, ipcMain, protocol, session, shell } from 'electron'
 import { join } from 'node:path'
+import { writeFileSync } from 'node:fs'
 
 const load = () => import('@shopify-cli-tool/core')
 
@@ -658,6 +659,32 @@ export function registerTapdIpc() {
     const { listComments } = await load()
     try {
       return { ok: true, data: await listComments(type, { workspaceId, id }) }
+    } catch (err) {
+      return { ok: false, error: err.message }
+    }
+  })
+
+  // 导出 CSV 第一步：先选存储位置（慢工放后头——选完路径渲染层才开始逐条拉评论）
+  ipcMain.handle('tapd:exportPickPath', async (_evt, { filename } = {}) => {
+    try {
+      const res = await dialog.showSaveDialog({
+        title: '导出TAPD工单',
+        defaultPath: filename || 'TAPD工单.csv',
+        filters: [{ name: 'CSV 表格', extensions: ['csv'] }],
+      })
+      if (res.canceled || !res.filePath) return { ok: false, canceled: true }
+      return { ok: true, path: res.filePath }
+    } catch (err) {
+      return { ok: false, error: err.message }
+    }
+  })
+
+  // 导出 CSV 第二步：渲染层组装好整份 CSV 内容后落盘（渲染层无 Node fs 权限）
+  ipcMain.handle('tapd:exportWriteCsv', async (_evt, { path, csv } = {}) => {
+    try {
+      if (!path || typeof csv !== 'string' || !csv) return { ok: false, error: '缺少写入路径或内容' }
+      writeFileSync(path, csv, 'utf8')
+      return { ok: true }
     } catch (err) {
       return { ok: false, error: err.message }
     }

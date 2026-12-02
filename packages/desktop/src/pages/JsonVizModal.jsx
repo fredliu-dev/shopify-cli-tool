@@ -56,6 +56,21 @@ const PALETTE = [
   "#f5222d",
 ];
 
+/** 搜索词解析：按中英文逗号拆分多条件（如「标题，image,商品图」），中英文逗号混用均可。 */
+const filterTerms = (filter) =>
+  String(filter || "")
+    .split(/[,，]/)
+    .map((t) => t.trim().toLowerCase())
+    .filter(Boolean);
+
+/** 多条件命中判断：任一搜索词命中任一文本即算命中（空词组视为命中 = 不过滤）。 */
+const hitAny = (terms, ...texts) =>
+  !terms.length ||
+  texts.some((txt) => {
+    const s = String(txt ?? "").toLowerCase();
+    return s && terms.some((t) => s.includes(t));
+  });
+
 /** 把任意值序列化为稳定字符串用于比较（对象按 key 排序）。 */
 function stableStringify(value) {
   if (value === undefined) return "undefined";
@@ -559,14 +574,15 @@ function PropRow({ path, name, value, meta, changed, onChange, filter }) {
   const isChanged = changed?.has(path);
   const hasLabel = !!label && label !== name;
   const isArray = Array.isArray(value);
-  // 搜索过滤：label / 字段 id / 值 命中才显示（空关键词全显示）
+  // 搜索过滤：label / 字段 id / 值 任一搜索词命中才显示（空关键词全显示；逗号分隔多条件）
   if (filter) {
-    const f = filter.toLowerCase();
-    const hit =
-      (label && label.toLowerCase().includes(f)) ||
-      name.toLowerCase().includes(f) ||
-      (typeof value === "string" || typeof value === "number") &&
-        String(value).toLowerCase().includes(f);
+    const terms = filterTerms(filter);
+    const hit = hitAny(
+      terms,
+      label,
+      name,
+      typeof value === "string" || typeof value === "number" ? String(value) : "",
+    );
     if (!hit) return null;
   }
   return (
@@ -597,27 +613,27 @@ function PropRow({ path, name, value, meta, changed, onChange, filter }) {
 function PropsList({ obj, basePath, meta, changed, onChange, depth = 0, filter }) {
   const keys = Object.keys(obj || {});
   if (keys.length === 0) return <div className="jv-empty">无设置项</div>;
-  // 搜索过滤：有 filter 时先算出命中的 key；全没命中且自己也匹配不上才空
-  const f = filter ? filter.toLowerCase() : "";
+  // 搜索过滤：有 filter 时先算出命中的 key（逗号分隔多条件，任一词命中即可）；
+  // 全没命中且自己也匹配不上才空
+  const terms = filterTerms(filter);
   const visible = keys.filter((k) => {
-    if (!f) return true;
+    if (!terms.length) return true;
     const path = basePath ? `${basePath}.${k}` : k;
     const v = obj[k];
     const info = meta?.[path];
-    if (info?.label && info.label.toLowerCase().includes(f)) return true;
-    if (k.toLowerCase().includes(f)) return true;
+    if (hitAny(terms, info?.label, k)) return true;
     if (
       (typeof v === "string" || typeof v === "number") &&
-      String(v).toLowerCase().includes(f)
+      hitAny(terms, String(v))
     )
       return true;
     // 嵌套对象：看子级有没有命中（走一遍递归判断）
     if (v && typeof v === "object" && !Array.isArray(v)) {
-      return hasDeepMatch(v, f, meta, path, 0);
+      return hasDeepMatch(v, terms, meta, path, 0);
     }
     return false;
   });
-  if (f && visible.length === 0) return null;
+  if (terms.length && visible.length === 0) return null;
   return (
     <>
       {visible.map((k) => {
@@ -663,21 +679,20 @@ function PropsList({ obj, basePath, meta, changed, onChange, depth = 0, filter }
   );
 }
 
-/** 搜索辅助：嵌套对象任意子级的 label/id/值 是否命中关键词。 */
-function hasDeepMatch(obj, f, meta, basePath, depth) {
+/** 搜索辅助：嵌套对象任意子级的 label/id/值 是否命中任一搜索词（逗号分隔多条件）。 */
+function hasDeepMatch(obj, terms, meta, basePath, depth) {
   for (const k of Object.keys(obj || {})) {
     const path = basePath ? `${basePath}.${k}` : k;
     const v = obj[k];
     const info = meta?.[path];
-    if (info?.label && info.label.toLowerCase().includes(f)) return true;
-    if (k.toLowerCase().includes(f)) return true;
+    if (hitAny(terms, info?.label, k)) return true;
     if (
       (typeof v === "string" || typeof v === "number") &&
-      String(v).toLowerCase().includes(f)
+      hitAny(terms, String(v))
     )
       return true;
     if (v && typeof v === "object" && !Array.isArray(v) && depth < 6) {
-      if (hasDeepMatch(v, f, meta, path, depth + 1)) return true;
+      if (hasDeepMatch(v, terms, meta, path, depth + 1)) return true;
     }
   }
   return false;
@@ -700,17 +715,19 @@ function BlockCard({ id, block, basePath, meta, changed, onChange, onMove, onDel
   const isAppBlock =
     typeof block?.type === "string" &&
     (block.type.startsWith("@") || block.type.startsWith("shopify:"));
-  // 搜索过滤：区块的 label / id / type / 子级配置命中才显示
+  // 搜索过滤：区块的 label / id / type / 子级配置任一搜索词命中才显示（逗号分隔多条件）
   if (filter) {
-    const f = filter.toLowerCase();
+    const terms = filterTerms(filter);
     const hit =
-      (blockLabel && blockLabel.toLowerCase().includes(f)) ||
-      id.toLowerCase().includes(f) ||
-      (typeof block?.type === "string" && block.type.toLowerCase().includes(f)) ||
-      hasDeepMatch(settings, f, meta, `${basePath}.settings`, 0) ||
-      extras.some((k) => k.toLowerCase().includes(f) ||
-        ((typeof block[k] === "string" || typeof block[k] === "number") &&
-          String(block[k]).toLowerCase().includes(f)));
+      hitAny(terms, blockLabel, id, typeof block?.type === "string" ? block.type : "") ||
+      hasDeepMatch(settings, terms, meta, `${basePath}.settings`, 0) ||
+      extras.some((k) =>
+        hitAny(
+          terms,
+          k,
+          typeof block[k] === "string" || typeof block[k] === "number" ? String(block[k]) : "",
+        ),
+      );
     if (!hit) return null;
   }
   return (
@@ -912,37 +929,33 @@ function SectionCard({
   const [extraMeta, setExtraMeta] = useState({});
   const mergedMeta = useMemo(() => ({ ...meta, ...extraMeta }), [meta, extraMeta]);
 
-  // 搜索过滤：section 的 label / id / type / 自身配置 / 任意区块内命中才显示
-  //（放在所有 hooks 之后，避免条件 return 造成 hooks 数量变化白屏）
+  // 搜索过滤：section 的 label / id / type / 自身配置 / 任意区块内任一搜索词命中才显示
+  //（逗号分隔多条件，中英文逗号均可；放在所有 hooks 之后，避免条件 return 造成 hooks 数量变化白屏）
   if (filter) {
-    const f = filter.toLowerCase();
+    const terms = filterTerms(filter);
     const selfHit =
-      (info?.label && info.label.toLowerCase().includes(f)) ||
-      id.toLowerCase().includes(f) ||
-      (typeof section?.type === "string" && section.type.toLowerCase().includes(f)) ||
-      hasDeepMatch(settings, f, meta, `${basePath}.settings`, 0) ||
-      extras.some(
-        (k) =>
-          k.toLowerCase().includes(f) ||
-          ((typeof section[k] === "string" || typeof section[k] === "number") &&
-            String(section[k]).toLowerCase().includes(f)),
+      hitAny(terms, info?.label, id, typeof section?.type === "string" ? section.type : "") ||
+      hasDeepMatch(settings, terms, meta, `${basePath}.settings`, 0) ||
+      extras.some((k) =>
+        hitAny(
+          terms,
+          k,
+          typeof section[k] === "string" || typeof section[k] === "number" ? String(section[k]) : "",
+        ),
       );
     const blocksHit =
       blockIds.some(
         (bid) =>
-          bid.toLowerCase().includes(f) ||
-          (meta?.[`${basePath}.blocks.${bid}`]?.label || "")
-            .toLowerCase()
-            .includes(f) ||
+          hitAny(terms, bid, meta?.[`${basePath}.blocks.${bid}`]?.label) ||
           hasDeepMatch(
             blocks[bid]?.settings || {},
-            f,
+            terms,
             meta,
             `${basePath}.blocks.${bid}.settings`,
             0,
           ),
-      ) || ghostBlockIds.some((gid) => gid.toLowerCase().includes(f));
-    if (!selfHit && !blocksHit) return null;
+      ) || ghostBlockIds.some((gid) => hitAny(terms, gid));
+    if (terms.length && !selfHit && !blocksHit) return null;
   }
   const openAddBlock = () => {
     if (blockTypes.length > 0) {
@@ -2376,7 +2389,7 @@ export default function JsonVizPage({ open, repo, defaultFileName, onClose }) {
             <Input
               size="small"
               allowClear
-              placeholder="搜索配置（label / id / 值）"
+              placeholder="搜索配置（label / id / 值，逗号分隔多条件）"
               prefix={<SearchOutlined style={{ color: "var(--jv-muted)" }} />}
               value={filter}
               onChange={(e) => setFilter(e.target.value)}

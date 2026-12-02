@@ -19,7 +19,6 @@ import {
   Select,
   Space,
   Spin,
-  Steps,
   Table,
   Tag,
   Tooltip,
@@ -798,7 +797,24 @@ function SaveRepoModal({
             </Button>
           </Space.Compact>
         </Form.Item>
-        <Form.Item name='preview_key' label='preview_key'>
+        <Form.Item
+          name='preview_key'
+          label='preview_key'
+          extra={
+            dev.store ? (
+              <ALink
+                style={{ fontSize: 12 }}
+                onClick={() =>
+                  window.api.shell.openExternal(
+                    `https://admin.shopify.com/store/${String(dev.store).split(".")[0]}/pages`,
+                  )
+                }
+              >
+                打开 {dev.store} 的 Pages 管理页 ↗
+              </ALink>
+            ) : null
+          }
+        >
           <Input />
         </Form.Item>
         {isNew && (
@@ -3154,8 +3170,6 @@ function MergeInfoModal({ open, repo, projects, contacts, onClose }) {
   const [customPreview, setCustomPreview] = useState(null); // 手动修改过的预览文本（null=未改，跟随合成结果）
   const [parsing, setParsing] = useState(false);
   const [loading, setLoading] = useState(false);
-  // 两步式：0=合成信息（复制/推送群/下一步），1=提交 Pull Request（选分支、reviewer）
-  const [step, setStep] = useState(0);
 
   // PR Reviewers：GitHub 协作者选择 + Token 管理
   const [members, setMembers] = useState([]);
@@ -3202,7 +3216,6 @@ function MergeInfoModal({ open, repo, projects, contacts, onClose }) {
       setPrType("feat");
       setPrTitle("");
       setPrBase("");
-      setStep(0);
     })();
 
     const loadMembers = async () => {
@@ -3456,122 +3469,291 @@ function MergeInfoModal({ open, repo, projects, contacts, onClose }) {
       onCancel={onClose}
       footer={null}
       destroyOnClose
-      width={620}
-      // 内容区限高滚动：字段多时弹窗不再超出屏幕
+      width={1080}
+      // 左右双栏各约 500px；内容区限高滚动，字段多时弹窗不再超出屏幕
       styles={{ body: { maxHeight: "calc(100vh - 200px)", overflowY: "auto" } }}
     >
       <Form layout='vertical'>
-        <Steps
-          size='small'
-          current={step}
-          style={{ marginBottom: 20 }}
-          items={[{ title: "合成信息" }, { title: "提交 Pull Request" }]}
-        />
-        {step === 0 && (
-          <>
-            <Form.Item label='本地项目（多选）' required>
+        {/* 左右双栏：左=合成信息，右=提交 Pull Request（原两步向导合并，同屏不需翻页） */}
+        <div style={{ display: "flex", gap: 20, alignItems: "flex-start" }}>
+        {/* 左栏：合成信息 */}
+        <div style={{ flex: 1, minWidth: 0 }}>
+        <Text strong style={{ display: "block", marginBottom: 12 }}>
+          合成信息
+        </Text>
+        <Form.Item label='本地项目（多选）' required>
+          <Select
+            mode='multiple'
+            showSearch
+            maxTagCount='responsive'
+            placeholder='选择当前分支下的本地项目'
+            value={selectedIds}
+            onChange={setSelectedIds}
+            options={(projects || []).map((p) => ({
+              value: p.id,
+              label: p.description || p.store,
+            }))}
+            optionFilterProp='label'
+          />
+        </Form.Item>
+        <Form.Item label='消息模板' required>
+          <Select
+            placeholder={
+              noTemplates ? "请先在「信息模板管理」添加模板" : "选择消息模板"
+            }
+            value={templateId}
+            onChange={onTemplateChange}
+            options={templates.map((t) => ({ value: t.id, label: t.name }))}
+            disabled={noTemplates}
+            loading={parsing}
+          />
+        </Form.Item>
+        {inputFields.map((f) => (
+          <Form.Item key={f.token} label={f.label} required={f.kind === "person"}>
+            {f.kind === "person" ? (
               <Select
-                mode='multiple'
                 showSearch
-                maxTagCount='responsive'
-                placeholder='选择当前分支下的本地项目'
-                value={selectedIds}
-                onChange={setSelectedIds}
-                options={(projects || []).map((p) => ({
-                  value: p.id,
-                  label: p.description || p.store,
+                placeholder='选择人员（按其手机号 @）'
+                value={values[f.token]}
+                onChange={(v) => setValues((s) => ({ ...s, [f.token]: v }))}
+                options={(contacts || []).map((c) => ({
+                  value: c.phone,
+                  label: `${c.name}（${c.phone}）`,
                 }))}
                 optionFilterProp='label'
               />
-            </Form.Item>
-            <Form.Item label='消息模板' required>
-              <Select
-                placeholder={
-                  noTemplates
-                    ? "请先在「信息模板管理」添加模板"
-                    : "选择消息模板"
+            ) : (
+              <TextArea
+                rows={2}
+                placeholder='输入文本内容'
+                value={values[f.token] || ""}
+                onChange={(e) =>
+                  setValues((s) => ({ ...s, [f.token]: e.target.value }))
                 }
-                value={templateId}
-                onChange={onTemplateChange}
-                options={templates.map((t) => ({ value: t.id, label: t.name }))}
-                disabled={noTemplates}
-                loading={parsing}
               />
-            </Form.Item>
-            {inputFields.map((f) => (
-              <Form.Item
-                key={f.token}
-                label={f.label}
-                required={f.kind === "person"}
-              >
-                {f.kind === "person" ? (
-                  <Select
-                    showSearch
-                    placeholder='选择人员（按其手机号 @）'
-                    value={values[f.token]}
-                    onChange={(v) => setValues((s) => ({ ...s, [f.token]: v }))}
-                    options={(contacts || []).map((c) => ({
-                      value: c.phone,
-                      label: `${c.name}（${c.phone}）`,
-                    }))}
-                    optionFilterProp='label'
-                  />
-                ) : (
-                  <TextArea
-                    rows={2}
-                    placeholder='输入文本内容'
-                    value={values[f.token] || ""}
-                    onChange={(e) =>
-                      setValues((s) => ({ ...s, [f.token]: e.target.value }))
-                    }
-                  />
-                )}
-              </Form.Item>
-            ))}
-          </>
-        )}
-        {step === 1 && (
-          <>
-            {/* Reviewer 与分支选择放在第二步（提交 PR）；reviewer 选填，但拉取成员需 VPN */}
-            <Form.Item
-              label='PR Reviewers（GitHub 协作者，选填）'
-              extra={
-                <Text type='secondary' style={{ fontSize: 12 }}>
-                  <Text type='warning'>⚠️ 需开启 VPN</Text> 才能访问 GitHub
-                  拉取仓库成员，否则会拉取失败；成员可留空（非必填）。
-                </Text>
-              }
+            )}
+          </Form.Item>
+        ))}
+        <Form.Item label='通知群（发送用，不选则只复制）'>
+          <Select
+            allowClear
+            placeholder={
+              noGroups
+                ? "请先在「通知群管理」添加群"
+                : "选择要发送的群（可留空仅复制）"
+            }
+            value={groupId}
+            onChange={setGroupId}
+            options={groups.map((g) => ({ value: g.id, label: g.name }))}
+            disabled={noGroups}
+          />
+        </Form.Item>
+        {branchUrl && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+              marginBottom: 8,
+              fontSize: 12,
+            }}
+          >
+            <Text type='secondary'>当前分支：</Text>
+            <ALink
+              onClick={async () => {
+                const res = await window.api.shell.openExternal(branchUrl);
+                if (!res?.ok) message.error("打开链接失败");
+              }}
+              title={branchUrl}
             >
-              {needToken ? (
-                <div>
-                  <Text style={{ display: "block", marginBottom: 8 }}>
-                    拉取仓库成员需要一个 <Text strong>GitHub Token</Text>
-                    （仅本机自用，明文存于本地配置）。
-                  </Text>
-                  <Input.Password
-                    value={token}
-                    onChange={(e) => setToken(e.target.value)}
-                    placeholder='ghp_... / github_pat_...'
-                    style={{ marginBottom: 12 }}
-                  />
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "flex-end",
-                      marginBottom: 12,
+              {repo?.currentBranch} ↗
+            </ALink>
+          </div>
+        )}
+        <Form.Item
+          label='通知内容预览（每个项目一份，按项目填充，可直接修改）'
+          extra={
+            customPreview != null && rendered.text ? (
+              <ALink
+                style={{ fontSize: 12 }}
+                onClick={() => setCustomPreview(null)}
+              >
+                已手动修改，点击恢复合成内容
+              </ALink>
+            ) : null
+          }
+        >
+          <TextArea
+            value={preview}
+            onChange={(e) => setCustomPreview(e.target.value)}
+            autoSize={{ minRows: 4, maxRows: 12 }}
+            placeholder='选择项目和模板后在此预览，可手动修改后再复制/发送'
+          />
+        </Form.Item>
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+          <Button onClick={doCopy} disabled={!preview}>
+            复制
+          </Button>
+          <Button
+            type='primary'
+            loading={loading}
+            disabled={!preview || !groupId}
+            onClick={doSend}
+          >
+            发送到群
+          </Button>
+        </div>
+        {(noGroups || noTemplates) && (
+          <Text
+            type='secondary'
+            style={{ display: "block", fontSize: 12, marginTop: 8 }}
+          >
+            提示：需先在顶部「更多」里配置{noGroups ? "通知群" : ""}
+            {noGroups && noTemplates ? "、" : ""}
+            {noTemplates ? "信息模板" : ""}。
+          </Text>
+        )}
+        </div>
+        {/* 右栏：提交 Pull Request——reviewer + 类型 + 标题 + base → 创建 PR 并复制审核话术 */}
+        <div
+          style={{
+            flex: 1,
+            minWidth: 0,
+            paddingTop: 16,
+            paddingLeft: 20,
+            borderTop: "1px dashed rgba(255,255,255,0.12)",
+            borderLeft: "1px dashed rgba(255,255,255,0.12)",
+          }}
+        >
+          <Text strong style={{ display: "block", marginBottom: 12 }}>
+            提交 Pull Request
+          </Text>
+          <Form.Item
+            label='PR Reviewers（GitHub 协作者，选填）'
+            extra={
+              <Text type='secondary' style={{ fontSize: 12 }}>
+                <Text type='warning'>⚠️ 需开启 VPN</Text> 才能访问 GitHub
+                拉取仓库成员，否则会拉取失败；成员可留空（非必填）。
+              </Text>
+            }
+          >
+            {needToken ? (
+              <div>
+                <Text style={{ display: "block", marginBottom: 8 }}>
+                  拉取仓库成员需要一个 <Text strong>GitHub Token</Text>
+                  （仅本机自用，明文存于本地配置）。
+                </Text>
+                <Input.Password
+                  value={token}
+                  onChange={(e) => setToken(e.target.value)}
+                  placeholder='ghp_... / github_pat_...'
+                  style={{ marginBottom: 12 }}
+                />
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "flex-end",
+                    marginBottom: 12,
+                  }}
+                >
+                  <Button type='primary' loading={savingToken} onClick={saveToken}>
+                    保存并拉取
+                  </Button>
+                </div>
+                <Text type='secondary' style={{ display: "block", fontSize: 12 }}>
+                  <Text strong>怎么获取：</Text>
+                  <br />
+                  1. 打开{" "}
+                  <ALink
+                    onClick={async () => {
+                      const r = await window.api.shell.openExternal(
+                        "https://github.com/settings/tokens/new?scopes=repo,read:org&description=Shopify%20Toolbox",
+                      );
+                      if (!r?.ok) message.error("打开链接失败");
                     }}
                   >
-                    <Button
-                      type='primary'
-                      loading={savingToken}
-                      onClick={saveToken}
-                    >
-                      保存并拉取
-                    </Button>
-                  </div>
+                    GitHub 新建 Token 页 ↗
+                  </ALink>
+                  <br />
+                  2. Note 随便填（如「Shopify Toolbox」）；
+                  <Text strong>
+                    勾选 <Text code>repo</Text>
+                  </Text>
+                  （私有仓读权限）；
+                  <br />
+                  3. 拉到底点 <Text code>Generate token</Text>，复制{" "}
+                  <Text code>ghp_...</Text> 粘贴到上方。
+                  <br />
+                  4. 若保存后仍报 404，说明该 Token 账号不是仓库协作者，或
+                  Token 未勾选 repo 权限。
+                  <br />
+                  <br />
+                  <Text type='warning'>
+                    ⚠️ Token
+                    等同于账号密码，请勿分享/提交到仓库。若保存后仍提示
+                    404，请确认该 Token 对应账号已是仓库协作者。
+                  </Text>
+                </Text>
+              </div>
+            ) : (
+              <div>
+                <Spin spinning={loadingMembers}>
+                  <Select
+                    mode='multiple'
+                    showSearch
+                    maxTagCount='responsive'
+                    allowClear
+                    placeholder={
+                      loadingMembers
+                        ? "加载中…"
+                        : members.length
+                          ? "选择 PR Reviewers（多选）"
+                          : "未拉取到成员（仓库需为 GitHub）"
+                    }
+                    value={selectedMembers}
+                    onChange={setSelectedMembers}
+                    options={members.map((m) => ({
+                      value: m.login,
+                      label: m.login,
+                    }))}
+                    optionFilterProp='label'
+                    notFoundContent={loadingMembers ? "加载中…" : "无成员"}
+                    optionRender={(option) => {
+                      const m = members.find(
+                        (x) => x.login === option.data.value,
+                      );
+                      return (
+                        <Space size={8} align='center'>
+                          <Avatar size={20} src={m?.avatar} />
+                          <span>{option.data.label}</span>
+                        </Space>
+                      );
+                    }}
+                  />
+                </Spin>
+                <div style={{ display: "flex", gap: 12, marginTop: 8 }}>
+                  <ALink
+                    style={{ fontSize: 12 }}
+                    onClick={() => {
+                      setNeedToken(true);
+                      setToken("");
+                      setShowTokenHelp(false);
+                    }}
+                  >
+                    换/填 GitHub Token
+                  </ALink>
+                  <ALink
+                    style={{ fontSize: 12 }}
+                    onClick={() => setShowTokenHelp((s) => !s)}
+                  >
+                    <QuestionCircleOutlined style={{ marginRight: 4 }} />
+                    如何获取 GitHub Token？
+                  </ALink>
+                </div>
+                {showTokenHelp && (
                   <Text
                     type='secondary'
-                    style={{ display: "block", fontSize: 12 }}
+                    style={{ display: "block", fontSize: 12, marginTop: 12 }}
                   >
                     <Text strong>怎么获取：</Text>
                     <br />
@@ -3606,230 +3788,20 @@ function MergeInfoModal({ open, repo, projects, contacts, onClose }) {
                       404，请确认该 Token 对应账号已是仓库协作者。
                     </Text>
                   </Text>
-                </div>
-              ) : (
-                <div>
-                  <Spin spinning={loadingMembers}>
-                    <Select
-                      mode='multiple'
-                      showSearch
-                      maxTagCount='responsive'
-                      allowClear
-                      placeholder={
-                        loadingMembers
-                          ? "加载中…"
-                          : members.length
-                            ? "选择 PR Reviewers（多选）"
-                            : "未拉取到成员（仓库需为 GitHub）"
-                      }
-                      value={selectedMembers}
-                      onChange={setSelectedMembers}
-                      options={members.map((m) => ({
-                        value: m.login,
-                        label: m.login,
-                      }))}
-                      optionFilterProp='label'
-                      notFoundContent={loadingMembers ? "加载中…" : "无成员"}
-                      optionRender={(option) => {
-                        const m = members.find(
-                          (x) => x.login === option.data.value,
-                        );
-                        return (
-                          <Space size={8} align='center'>
-                            <Avatar size={20} src={m?.avatar} />
-                            <span>{option.data.label}</span>
-                          </Space>
-                        );
-                      }}
-                    />
-                  </Spin>
-                  <div style={{ display: "flex", gap: 12, marginTop: 8 }}>
-                    <ALink
-                      style={{ fontSize: 12 }}
-                      onClick={() => {
-                        setNeedToken(true);
-                        setToken("");
-                        setShowTokenHelp(false);
-                      }}
-                    >
-                      换/填 GitHub Token
-                    </ALink>
-                    <ALink
-                      style={{ fontSize: 12 }}
-                      onClick={() => setShowTokenHelp((s) => !s)}
-                    >
-                      <QuestionCircleOutlined style={{ marginRight: 4 }} />
-                      如何获取 GitHub Token？
-                    </ALink>
-                  </div>
-                  {showTokenHelp && (
-                    <Text
-                      type='secondary'
-                      style={{ display: "block", fontSize: 12, marginTop: 12 }}
-                    >
-                      <Text strong>怎么获取：</Text>
-                      <br />
-                      1. 打开{" "}
-                      <ALink
-                        onClick={async () => {
-                          const r = await window.api.shell.openExternal(
-                            "https://github.com/settings/tokens/new?scopes=repo,read:org&description=Shopify%20Toolbox",
-                          );
-                          if (!r?.ok) message.error("打开链接失败");
-                        }}
-                      >
-                        GitHub 新建 Token 页 ↗
-                      </ALink>
-                      <br />
-                      2. Note 随便填（如「Shopify Toolbox」）；
-                      <Text strong>
-                        勾选 <Text code>repo</Text>
-                      </Text>
-                      （私有仓读权限）；
-                      <br />
-                      3. 拉到底点 <Text code>Generate token</Text>，复制{" "}
-                      <Text code>ghp_...</Text> 粘贴到上方。
-                      <br />
-                      4. 若保存后仍报 404，说明该 Token 账号不是仓库协作者，或
-                      Token 未勾选 repo 权限。
-                      <br />
-                      <br />
-                      <Text type='warning'>
-                        ⚠️ Token
-                        等同于账号密码，请勿分享/提交到仓库。若保存后仍提示
-                        404，请确认该 Token 对应账号已是仓库协作者。
-                      </Text>
-                    </Text>
-                  )}
-                </div>
-              )}
-            </Form.Item>
-          </>
-        )}
-        {step === 0 && (
-          <>
-            <Form.Item label='通知群（发送用，不选则只复制）'>
-              <Select
-                allowClear
-                placeholder={
-                  noGroups
-                    ? "请先在「通知群管理」添加群"
-                    : "选择要发送的群（可留空仅复制）"
-                }
-                value={groupId}
-                onChange={setGroupId}
-                options={groups.map((g) => ({ value: g.id, label: g.name }))}
-                disabled={noGroups}
-              />
-            </Form.Item>
-            {branchUrl && (
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 6,
-                  marginBottom: 8,
-                  fontSize: 12,
-                }}
-              >
-                <Text type='secondary'>当前分支：</Text>
-                <ALink
-                  onClick={async () => {
-                    const res = await window.api.shell.openExternal(branchUrl);
-                    if (!res?.ok) message.error("打开链接失败");
-                  }}
-                  title={branchUrl}
-                >
-                  {repo?.currentBranch} ↗
-                </ALink>
+                )}
               </div>
             )}
-            <Form.Item
-              label='通知内容预览（每个项目一份，按项目填充，可直接修改）'
-              extra={
-                customPreview != null && rendered.text ? (
-                  <ALink
-                    style={{ fontSize: 12 }}
-                    onClick={() => setCustomPreview(null)}
-                  >
-                    已手动修改，点击恢复合成内容
-                  </ALink>
-                ) : null
-              }
-            >
-              <TextArea
-                value={preview}
-                onChange={(e) => setCustomPreview(e.target.value)}
-                autoSize={{ minRows: 4, maxRows: 12 }}
-                placeholder='选择项目和模板后在此预览，可手动修改后再复制/发送'
-              />
-            </Form.Item>
-            <div
-              style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}
-            >
-              <Button onClick={doCopy} disabled={!preview}>
-                复制
-              </Button>
-              <Button
-                type='primary'
-                loading={loading}
-                disabled={!preview || !groupId}
-                onClick={doSend}
-              >
-                发送到群
-              </Button>
-              <Tooltip
-                title={
-                  step1Ready ? "" : "请先选择项目、模板并填写人员，再进入下一步"
-                }
-              >
-                <span>
-                  <Button
-                    type='primary'
-                    ghost
-                    disabled={!step1Ready}
-                    onClick={() => setStep(1)}
-                  >
-                    下一步
-                  </Button>
-                </span>
-              </Tooltip>
-            </div>
-            {(noGroups || noTemplates) && (
-              <Text
-                type='secondary'
-                style={{ display: "block", fontSize: 12, marginTop: 8 }}
-              >
-                提示：需先在顶部「更多」里配置{noGroups ? "通知群" : ""}
-                {noGroups && noTemplates ? "、" : ""}
-                {noTemplates ? "信息模板" : ""}。
-              </Text>
-            )}
-          </>
-        )}
-        {step === 1 && (
-          <>
-            {/* 提交 Pull Request：类型+标题（项目下拉填充）+base（选分支，无默认值）+reviewer（必选）→ 创建 PR 并复制审核话术 */}
-            <div
-              style={{
-                marginTop: 20,
-                paddingTop: 16,
-                borderTop: "1px dashed rgba(255,255,255,0.12)",
-              }}
-            >
-              <Text strong style={{ display: "block", marginBottom: 12 }}>
-                提交 Pull Request
-              </Text>
-              <Form.Item label='Commit 类型'>
-                <Select
-                  value={prType}
-                  onChange={setPrType}
-                  options={COMMIT_TYPES.map((t) => ({
-                    value: t.value,
-                    label: `${t.value}（${t.desc}）`,
-                  }))}
-                />
-              </Form.Item>
+          </Form.Item>
+          <Form.Item label='Commit 类型'>
+            <Select
+              value={prType}
+              onChange={setPrType}
+              options={COMMIT_TYPES.map((t) => ({
+                value: t.value,
+                label: `${t.value}（${t.desc}）`,
+              }))}
+            />
+          </Form.Item>
               <Form.Item
                 label='PR 标题（左：选项目自动填充；右：可手改）'
                 required
@@ -3926,16 +3898,21 @@ function MergeInfoModal({ open, repo, projects, contacts, onClose }) {
                   </Text>
                 </Text>
               </div>
-              <div style={{ display: "flex", justifyContent: "space-between" }}>
-                <Button onClick={() => setStep(0)}>上一步</Button>
+              <div style={{ display: "flex", justifyContent: "flex-end" }}>
                 <Tooltip
-                  title={needToken ? "创建 PR 需先配置 GitHub Token" : ""}
+                  title={
+                    needToken
+                      ? "创建 PR 需先配置 GitHub Token"
+                      : !step1Ready
+                        ? "请先选择项目、模板并填写人员"
+                        : ""
+                  }
                 >
                   <span>
                     <Button
                       type='primary'
                       loading={prLoading}
-                      disabled={needToken}
+                      disabled={needToken || !step1Ready}
                       onClick={doCreatePr}
                     >
                       提交 Pull Request
@@ -3943,9 +3920,8 @@ function MergeInfoModal({ open, repo, projects, contacts, onClose }) {
                   </span>
                 </Tooltip>
               </div>
-            </div>
-          </>
-        )}
+        </div>
+        </div>
       </Form>
     </Modal>
   );
@@ -5072,20 +5048,29 @@ function RepoCard({
     return () => clearInterval(timer);
   }, [delBranchModal]);
 
-  // 打开删除分支确认弹窗（带最新远程分支存在性）
-  // reload 内含 fetch origin，网络耗时明显：期间入口按钮转圈，避免点了半天才弹窗
+  // 打开删除分支确认弹窗（带最新远程分支存在性）。
+  // 「先开弹窗、后刷数据」：立即用上一次快照开窗（按钮进入 loading），reload（含 fetch
+  // origin，网络耗时数秒）完成后再填入最新远程存在性——避免「上个弹窗已关、确认弹窗
+  // 迟迟不开」的空白期造成割裂感
+  const [delBranchRefreshing, setDelBranchRefreshing] = useState(false);
   const openDelBranchModal = async () => {
     setDelBranchLoading(true);
+    setDelBranchRefreshing(true);
     try {
       const branch = repo.currentBranch;
+      // 先用旧数据开窗（若无快照则占位），确认按钮由倒计时+loading 双重禁用
+      setDelBranchModal((prev) =>
+        prev || { branch, remoteExists: false, projectCount: projects.length },
+      );
       const info = await reload(); // 拿最新 local/remote（含 fetch origin）
-      setDelBranchModal({
-        branch,
-        remoteExists: (info?.remote || []).includes(branch),
-        projectCount: projects.length,
-      });
+      if (info) {
+        setDelBranchModal((prev) =>
+          prev ? { ...prev, remoteExists: (info.remote || []).includes(branch) } : prev,
+        );
+      }
     } finally {
       setDelBranchLoading(false);
+      setDelBranchRefreshing(false);
     }
   };
 
@@ -5194,7 +5179,7 @@ function RepoCard({
                 content: `本地项目清理失败：${r.localError}`,
                 duration: 8,
               });
-            resolve(openDelBranchModal());
+            await openDelBranchModal();
           },
           onCancel: () => resolve(),
         });
@@ -5672,18 +5657,23 @@ function RepoCard({
         <Modal
           title='确认删除分支？'
           open={!!delBranchModal}
-          onCancel={() => !delBranchLoading && setDelBranchModal(null)}
+          onCancel={() =>
+            !delBranchLoading && !delBranchRefreshing && setDelBranchModal(null)
+          }
           onOk={doDeleteBranch}
           okText={
             delCountdown > 0 ? `请确认信息（${delCountdown}s）` : "确认删除"
           }
           okButtonProps={{
             danger: true,
-            disabled: delCountdown > 0 || delBranchLoading,
+            disabled:
+              delCountdown > 0 || delBranchLoading || delBranchRefreshing,
             loading: delBranchLoading,
           }}
           cancelText='取消'
-          cancelButtonProps={{ disabled: delBranchLoading }}
+          cancelButtonProps={{
+            disabled: delBranchLoading || delBranchRefreshing,
+          }}
         >
           <Text
             type='danger'
@@ -5703,7 +5693,12 @@ function RepoCard({
             </Descriptions.Item>
             <Descriptions.Item label='仓库'>{repo.name}</Descriptions.Item>
             <Descriptions.Item label='远程分支'>
-              {delBranchModal?.remoteExists ? (
+              {delBranchRefreshing ? (
+                <Text type='secondary'>
+                  <LoadingOutlined spin style={{ marginRight: 6 }} />
+                  正在检查远程状态…
+                </Text>
+              ) : delBranchModal?.remoteExists ? (
                 <Text type='danger'>存在，将一并删除</Text>
               ) : (
                 <Text type='secondary'>不存在（仅删本地）</Text>
