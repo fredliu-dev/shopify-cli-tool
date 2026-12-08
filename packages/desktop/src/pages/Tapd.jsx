@@ -2313,14 +2313,14 @@ export default function TapdPage({ active = true }) {
         const res = await window.api.tapd.loadConfig()
         const cfg = res.ok ? res.data : {}
         setConfig(cfg)
-        const user = await window.api.tapd.user()
+        // 账号校验与网页登录态探测相互独立，并发跑省一轮串行网络等待
+        const [user, lg] = await Promise.all([window.api.tapd.user(), window.api.tapd.checkLogin()])
         if (!user.ok) {
           setNeedAuth(true)
           setAuthOpen(true)
           return
         }
         setMyName(user.data?.name || '')
-        const lg = await window.api.tapd.checkLogin()
         const loggedIn = !!(lg.ok && lg.data?.loggedIn)
         setWebLogin(loggedIn)
         if (!loggedIn) {
@@ -2745,16 +2745,15 @@ export default function TapdPage({ active = true }) {
     let alive = true
     ;(async () => {
       const refs = fetchKey.split(',')
-      const hits = []
-      for (const ref of refs) {
-        try {
-          const res = await window.api.tapd.getWorkItem({ type: 'story', workspaceId, id: ref })
-          if (alive && res.ok && res.data) hits.push({ ...res.data, _type: 'story' })
-        } catch {
-          /* 单个父单拉取失败不阻塞其余 */
-        }
+      // 批量拉取（TAPD id 参数支持多 ID 逗号分隔，20 个一批）：原来逐条串行
+      // （每条 list+count 两请求 + 120ms），30 个父单要十几秒，表格长期只有零星几行
+      let hits = []
+      try {
+        const res = await window.api.tapd.getWorkItems({ type: 'story', workspaceId, ids: refs })
         if (!alive) return
-        if (refs.indexOf(ref) < refs.length - 1) await new Promise((r) => setTimeout(r, 120))
+        hits = res.ok ? (res.data || []).map((it) => ({ ...it, _type: 'story' })) : []
+      } catch {
+        /* 拉取失败：子单按 attemptedRefs 平铺兜底显示，不丢数据 */
       }
       if (!alive) return
       setParentExtras((prev) => {
@@ -3306,7 +3305,9 @@ export default function TapdPage({ active = true }) {
               <Table
               size="small"
               rowKey="id"
-              loading={loading}
+              // 主列表加载中或父单补拉中（pendingRefs 非空时子行被隐藏，直接渲染只剩零星几行）
+              // 都保持 loading 态：数据齐了再出表格，不出现「先一两条、十几秒后才长全」
+              loading={loading || pendingRefs.size > 0}
               columns={columns}
               dataSource={treeData}
               components={{ header: { cell: ResizableHeaderCell } }}
@@ -3322,7 +3323,7 @@ export default function TapdPage({ active = true }) {
               }}
               scroll={{ x: columns.reduce((s, c) => s + (c.width || 0), 0), y: tableBodyY }}
               pagination={false} // 分页走表格外的自研条：基于平铺数据算页数（树形行数会变，不能作为分页依据）
-              locale={{ emptyText: loading ? '加载中…' : '暂无工单' }}
+              locale={{ emptyText: loading || pendingRefs.size > 0 ? '加载中…' : '暂无工单' }}
               onRow={(record) => ({
                 onClick: (e) => {
                   // 点父行的展开/收起箭头不算行点击（否则会顺带打开详情抽屉）
@@ -3383,12 +3384,11 @@ export default function TapdPage({ active = true }) {
         onSaved={(cfg) => {
           setConfig(cfg)
           setAuthOpen(false)
-          // 保存凭据后重新过「三连检」的后两步：拉账号（「只看我的」依赖 users/info 的 name）
-          // → 检查网页登录态（未登录弹引导）→ 都就绪才加载列表
+          // 保存凭据后重新过「三连检」的后两步（并发跑省一轮串行等待）：拉账号
+          // （「只看我的」依赖 users/info 的 name）→ 检查网页登录态（未登录弹引导）→ 都就绪才加载列表
           ;(async () => {
-            const u = await window.api.tapd.user()
+            const [u, lg] = await Promise.all([window.api.tapd.user(), window.api.tapd.checkLogin()])
             if (u.ok && u.data?.name) setMyName(u.data.name)
-            const lg = await window.api.tapd.checkLogin()
             const loggedIn = !!(lg.ok && lg.data?.loggedIn)
             setWebLogin(loggedIn)
             if (!loggedIn) {

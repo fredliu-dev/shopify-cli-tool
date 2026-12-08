@@ -154,6 +154,7 @@ contextBridge.exposeInMainWorld('api', {
     resolveWorkItem: (opts) => ipcRenderer.invoke('tapd:resolveWorkItem', opts),
     // 按 id 精确取单个工单（详情抽屉「父工单」纯展示用）
     getWorkItem: (opts) => ipcRenderer.invoke('tapd:getWorkItem', opts),
+    getWorkItems: (opts) => ipcRenderer.invoke('tapd:getWorkItems', opts),
     statusMap: (opts) => ipcRenderer.invoke('tapd:statusMap', opts),
     transitions: (opts) => ipcRenderer.invoke('tapd:transitions', opts),
     lastSteps: (opts) => ipcRenderer.invoke('tapd:lastSteps', opts),

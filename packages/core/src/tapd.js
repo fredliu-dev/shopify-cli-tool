@@ -330,6 +330,28 @@ export async function getWorkItemById(type, { workspaceId, id, auth } = {}) {
 }
 
 /**
+ * 按类型 + id 批量取工单（工单表格「父工单补拉」专用）。列表接口的 id 参数官方支持
+ * 多 ID 逗号分隔（open.tapd.cn get_stories「支持多ID查询」），每 20 个一批（业界惯例上限），
+ * 批间 120ms 防限流。相比逐条拉（每条 list+count 两次请求 + 120ms 间隔，30 个父单要十几秒），
+ * 批量后 1-2 个请求即齐，表格不用再「先露一两条、十几秒后才长全」。
+ * @param {'story'|'bug'|'task'} type
+ * @param {{ workspaceId: string, ids: Array<string>, auth?: object }} opts
+ * @returns {Promise<Array<object>>} 命中的工单实体列表（带 _url），查不到的 id 静默跳过
+ */
+export async function getWorkItemsByIds(type, { workspaceId, ids, auth } = {}) {
+    const uniq = [...new Set((ids || []).map((x) => String(x).trim()).filter(Boolean))]
+    if (!uniq.length) return []
+    const out = []
+    for (let i = 0; i < uniq.length; i += 20) {
+        const batch = uniq.slice(i, i + 20).join(',')
+        const { items } = await listWorkItems(type, { workspaceId, id: batch, maxPages: 1, auth })
+        out.push(...items)
+        if (i + 20 < uniq.length) await new Promise((r) => setTimeout(r, 120))
+    }
+    return out
+}
+
+/**
  * 取某父工单下的子工单（用于「本地项目关联父工单时，提测/release 等选择器可切换到子工单」）。
  * - 父为 story：查其下子需求（parent_id）+ 任务（story_id）+ 缺陷（story_id）
  * - 父为 task/bug：通常无子单，返回空数组

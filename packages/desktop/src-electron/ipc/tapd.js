@@ -439,7 +439,10 @@ export function registerTapdIpc() {
     }
   })
 
-  // 工单列表：默认读缓存（秒开），force=true 清缓存重拉（仿 repos:depGraph）；owner 为「只看我的」服务端过滤
+  // 工单列表：默认读缓存（秒开），force=true 清缓存重拉（仿 repos:depGraph）；owner 为「只看我的」服务端过滤。
+  // 同 key 并发请求合并为一次网络拉取：渲染层「统计基线 baseItems」与主列表默认口径相同（只看我的、无筛选），
+  // 不合并会并发打两组请求（各三类），TAPD 按账号限流下显著变慢
+  const listInFlight = new Map()
   ipcMain.handle('tapd:list', async (_evt, { type, workspaceId, status, iterationId, owner, force } = {}) => {
     const { listWorkItems, loadTapdCache, saveTapdCache } = await load()
     try {
@@ -448,9 +451,22 @@ export function registerTapdIpc() {
         const cached = loadTapdCache()[key]
         if (cached) return { ok: true, cached: true, savedAt: cached.savedAt, data: cached.data }
       }
-      const data = await listWorkItems(type, { workspaceId, status, iterationId, owner })
-      saveTapdCache(key, data)
-      return { ok: true, cached: false, savedAt: Date.now(), data }
+      if (listInFlight.has(key)) return listInFlight.get(key)
+      // 共享 promise 内部自吞错误（返回 ok:false）：并发等它的调用方不 await、直接透传，
+      // 若此处 reject 会逃出 ipcMain.handle 的约定变成未处理拒绝
+      const p = (async () => {
+        try {
+          const data = await listWorkItems(type, { workspaceId, status, iterationId, owner })
+          saveTapdCache(key, data)
+          return { ok: true, cached: false, savedAt: Date.now(), data }
+        } catch (err) {
+          return { ok: false, error: err.message }
+        } finally {
+          listInFlight.delete(key)
+        }
+      })()
+      listInFlight.set(key, p)
+      return p
     } catch (err) {
       return { ok: false, error: err.message }
     }
@@ -460,7 +476,7 @@ export function registerTapdIpc() {
   // owner 走服务端过滤；「排除已完成」客户端判定（终态集合优先、statusMap 中文名关键词兜底，
   // 与 TAPD 页 bucketOf 同口径）；三类串行拉取防限流。未配令牌时 NO_TAPD_AUTH 原样透传，前端显示「去配置」
   ipcMain.handle('tapd:myOpenItems', async (_evt, { workspaceId, force } = {}) => {
-    const { getTapdUser, listWorkItems, getStatusMap, getLastSteps, buildTapdUrl, getWorkItemById, loadTapdCache, saveTapdCache } =
+    const { getTapdUser, listWorkItems, getStatusMap, getLastSteps, buildTapdUrl, getWorkItemsByIds, loadTapdCache, saveTapdCache } =
       await load()
     try {
       const key = `myOpen:${workspaceId}`
@@ -516,16 +532,16 @@ export function registerTapdIpc() {
         }
       }
       // 补父工单：子单的父需求（可能已完成 / 非本人所有，不在上面的候选里）也拉进来，
-      // 保证下拉里父子成树。逐个按 id 精确拉（页间 120ms 防限流；封顶 30 个防极端多父子拉爆），
-      // 结果随 myOpen 缓存，重复打开不再发请求
+      // 保证下拉里父子成树。按 id 批量拉（20 个一批，见 core getWorkItemsByIds；封顶 30 个
+      // 防极端多父子拉爆），结果随 myOpen 缓存，重复打开不再发请求
       const inList = new Set(out.map((x) => String(x.id)))
       const parentRefs = [
         ...new Set(out.map((x) => x.parentRef).filter((r) => r && r !== '0' && !inList.has(r))),
       ].slice(0, 30)
-      for (const [i, ref] of parentRefs.entries()) {
+      if (parentRefs.length) {
         try {
-          const hit = await getWorkItemById('story', { workspaceId, id: ref })
-          if (hit) {
+          const hits = await getWorkItemsByIds('story', { workspaceId, ids: parentRefs })
+          for (const hit of hits) {
             out.push({
               type: 'story',
               typeCn: '需求',
@@ -539,9 +555,8 @@ export function registerTapdIpc() {
             })
           }
         } catch {
-          /* 单个父单拉取失败不阻塞候选 */
+          /* 父单批量拉取失败不阻塞候选 */
         }
-        if (i < parentRefs.length - 1) await new Promise((r) => setTimeout(r, 120))
       }
       out.sort((a, b) => Number(b.id) - Number(a.id))
       saveTapdCache(key, out)
@@ -566,6 +581,16 @@ export function registerTapdIpc() {
     const { getWorkItemById } = await load()
     try {
       return { ok: true, data: await getWorkItemById(type, { workspaceId, id }) }
+    } catch (err) {
+      return { ok: false, error: err.message }
+    }
+  })
+
+  // 按 id 批量取工单（工单表格父单补拉：TAPD id 参数支持多 ID 逗号分隔，见 core getWorkItemsByIds）
+  ipcMain.handle('tapd:getWorkItems', async (_evt, { type, workspaceId, ids } = {}) => {
+    const { getWorkItemsByIds } = await load()
+    try {
+      return { ok: true, data: await getWorkItemsByIds(type, { workspaceId, ids }) }
     } catch (err) {
       return { ok: false, error: err.message }
     }
