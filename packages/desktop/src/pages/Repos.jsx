@@ -2779,6 +2779,50 @@ function DingtalkTemplatesModal({ open, onClose, onChange }) {
   );
 }
 
+/* ---------------- 消息模板模糊匹配（提测/合并信息弹窗打开时自动选中，免去每次手选） ----------------
+ * 两级关键词：
+ *   featureKeywords 功能词（提测弹窗=「提测」，合并信息弹窗=「合并」「release」）权重 ×10，保证
+ *     对应功能的模板必中（内置系统模板就叫「提测」「合并release分支信息」）；
+ *   keywords 上下文词（store/描述/仓库名/分支）权重 ×1，用于同功能多个模板时按项目挑更具体的。
+ * 关键词按分隔符拆片段（纯 ASCII ≥3 位、中文 ≥2 位，忽略 myshopify/com 等域名噪声），
+ * 片段出现在模板名里按「片段长度×权重」计分，取总分最高；无命中返回 null（保持手选）。
+ */
+function matchMessageTemplate(templates, keywords, featureKeywords = []) {
+  const STOPWORDS = new Set(["myshopify", "www", "com", "net", "org"]);
+  const tokenize = (list) => [
+    ...new Set(
+      (list || [])
+        .filter(Boolean)
+        .flatMap((k) => String(k).toLowerCase().split(/[^a-z0-9\u4e00-\u9fa5]+/))
+        .filter(
+          (t) =>
+            t.length >= 2 &&
+            !STOPWORDS.has(t) &&
+            (/[\u4e00-\u9fa5]/.test(t) ? true : t.length >= 3),
+        ),
+    ),
+  ];
+  const weights = new Map();
+  for (const t of tokenize(keywords)) weights.set(t, 1);
+  for (const t of tokenize(featureKeywords)) weights.set(t, 10);
+  if (!weights.size) return null;
+  let best = null;
+  let bestScore = 0;
+  for (const t of templates || []) {
+    const name = String(t?.name || "").toLowerCase();
+    if (!name) continue;
+    let score = 0;
+    for (const [tok, w] of weights) {
+      if (name.includes(tok)) score += tok.length * w;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = t;
+    }
+  }
+  return best;
+}
+
 /* ---------------- 提测通知（参考 shop gotest：选群+模板，预填项目链接/描述后发钉钉） ---------------- */
 function GotestModal({ open, project, projects, contacts, onClose }) {
   const { message, modal } = App.useApp();
@@ -2792,20 +2836,31 @@ function GotestModal({ open, project, projects, contacts, onClose }) {
   const [loading, setLoading] = useState(false);
   const [selProject, setSelProject] = useState(project); // 当前选中的本地项目（默认=入口传入的仓库项目，可切换）
 
-  // 打开时加载群+模板，重置选择
+  // 打开时加载群+模板，重置选择；并按项目信息模糊匹配消息模板，命中即自动选中（免每次手选）
   useEffect(() => {
     if (!open) return;
     (async () => {
       const res = await window.api.dingtalk.load();
-      if (res.ok) {
-        setGroups(res.data?.groups || []);
-        setTemplates(res.data?.templates || []);
-      }
+      const tpls = res.ok ? res.data?.templates || [] : [];
+      setGroups(res.ok ? res.data?.groups || [] : []);
+      setTemplates(tpls);
       setGroupId(undefined);
       setTemplateId(undefined);
       setFields([]);
       setValues({});
       setSelProject(project);
+      // 功能词「提测」保底命中内置提测模板；store/描述/仓库名在同功能多模板时挑更具体的
+      const matched = matchMessageTemplate(
+        tpls,
+        [
+          project?.store,
+          project?.description,
+          project?.templateName,
+          (project?.repoPath || "").split(/[\\/]/).pop(),
+        ],
+        ["提测"],
+      );
+      if (matched) await applyTemplate(matched.id, project, true, tpls);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, project]);
@@ -2833,8 +2888,9 @@ function GotestModal({ open, project, projects, contacts, onClose }) {
     return c ? `${c.name}（${phone}）` : phone;
   };
 
-  // 选完模板：解析占位符并按字段类型预填；有 person 默认值则询问是否使用（与 CLI gotest 一致）
-  const onTemplateChange = async (id) => {
+  // 选/套模板：解析占位符并按字段类型预填；tplList 供弹窗打开瞬间用刚拉到的模板列表查默认值。
+  // auto=true 为打开时模糊匹配自动选中：模板存的 @person 默认值直接套用（表单可见可改），不弹询问。
+  const applyTemplate = async (id, proj, auto = false, tplList) => {
     setTemplateId(id);
     if (!id) {
       setFields([]);
@@ -2849,35 +2905,48 @@ function GotestModal({ open, project, projects, contacts, onClose }) {
     }
     const fs = res.data?.fields || [];
     setFields(fs);
-    setValues(applyProject(selProject, fs));
-    // 默认值仅 person：模板存了 @person 默认值时，询问是否使用并展示
-    const defaults = templates.find((t) => t.id === id)?.defaults || {};
+    setValues(applyProject(proj, fs));
+    // 默认值仅 person：模板存了 @person 默认值时使用
+    const defaults =
+      (tplList || templates).find((t) => t.id === id)?.defaults || {};
     const personFields = fs.filter(
       (f) => f.kind === "person" && defaults[f.token],
     );
-    if (personFields.length) {
-      const preview = personFields
-        .map(
-          (f) =>
-            `${f.label}：${phoneDisplay(splitPhone(defaults[f.token]).phone)}`,
-        )
-        .join("\n");
-      modal.confirm({
-        title: "检测到默认负责人，是否使用？",
-        content: <Text style={{ whiteSpace: "pre-wrap" }}>{preview}</Text>,
-        okText: "使用默认",
-        cancelText: "不用",
-        onOk: () =>
-          setValues((s) => {
-            const next = { ...s };
-            personFields.forEach(
-              (f) => (next[f.token] = splitPhone(defaults[f.token]).phone),
-            );
-            return next;
-          }),
+    if (!personFields.length) return;
+    if (auto) {
+      setValues((s) => {
+        const next = { ...s };
+        personFields.forEach(
+          (f) => (next[f.token] = splitPhone(defaults[f.token]).phone),
+        );
+        return next;
       });
+      return;
     }
+    // 手动选模板：默认值弹询问确认后展示
+    const preview = personFields
+      .map(
+        (f) => `${f.label}：${phoneDisplay(splitPhone(defaults[f.token]).phone)}`,
+      )
+      .join("\n");
+    modal.confirm({
+      title: "检测到默认负责人，是否使用？",
+      content: <Text style={{ whiteSpace: "pre-wrap" }}>{preview}</Text>,
+      okText: "使用默认",
+      cancelText: "不用",
+      onOk: () =>
+        setValues((s) => {
+          const next = { ...s };
+          personFields.forEach(
+            (f) => (next[f.token] = splitPhone(defaults[f.token]).phone),
+          );
+          return next;
+        }),
+    });
   };
+
+  // 手动切模板：用当前选中项目预填
+  const onTemplateChange = (id) => applyTemplate(id, selProject);
 
   const submit = async () => {
     if (!groupId) {
@@ -3208,7 +3277,9 @@ function MergeInfoModal({ open, repo, projects, contacts, onClose }) {
       setFields([]);
       setValues({});
       setCustomPreview(null);
-      setSelectedIds([]);
+      // 本地项目默认选中第一个（当前分支下的项目列表），免得每次手选
+      const firstProject = (projects || [])[0];
+      setSelectedIds(firstProject ? [firstProject.id] : []);
       setSelectedMembers([]);
       setToken("");
       setNeedToken(false);
@@ -3216,6 +3287,14 @@ function MergeInfoModal({ open, repo, projects, contacts, onClose }) {
       setPrType("feat");
       setPrTitle("");
       setPrBase("");
+      // 功能词「合并/release」保底命中内置合并模板；仓库名/分支在同功能多模板时挑更具体的
+      const tpls = res.ok ? res.data?.templates || [] : [];
+      const matched = matchMessageTemplate(
+        tpls,
+        [repo?.name, repo?.currentBranch],
+        ["合并", "release"],
+      );
+      if (matched && mounted) await onTemplateChange(matched.id);
     })();
 
     const loadMembers = async () => {
