@@ -13,6 +13,7 @@ import { registerDingtalkIpc } from './ipc/dingtalk.js'
 import { registerTapdIpc } from './ipc/tapd.js'
 import { registerSystemIpc } from './ipc/system.js'
 import { registerCrawlerIpc } from './ipc/crawler.js'
+import { registerAiIpc, stopAllAiRuns } from './ipc/ai.js'
 import { dlog, dmem } from './debuglog.js'
 
 // macOS Dock 标签、菜单栏应用名都取自 app.getName()：dev 下裸 electron 进程默认名是 "Electron"，
@@ -51,8 +52,15 @@ app.on('child-process-gone', (_evt, details) => {
   dlog('app', `子进程异常退出：type=${details.type} reason=${details.reason} exitCode=${details.exitCode}`)
 })
 
-app.on('before-quit', () => {
+// AI 流式回复冲刷：abort 后主进程同步落盘部分内容，等它完成再真正退出，
+// 否则退出瞬间未落盘的增量会丢。首次 before-quit 拦下 → 冲刷 → app.quit() 重入放行。
+let aiRunsFlushed = false
+app.on('before-quit', (evt) => {
   dlog('app', '应用正常退出（before-quit）')
+  if (aiRunsFlushed) return
+  evt.preventDefault()
+  aiRunsFlushed = true
+  stopAllAiRuns().finally(() => app.quit())
 })
 
 // TAPD 富文本图片走自定义协议由主进程代理（见 ipc/tapd.js）。
@@ -131,6 +139,7 @@ app.whenReady().then(() => {
   registerTapdIpc()
   registerSystemIpc()
   registerCrawlerIpc()
+  registerAiIpc()
   createWindow()
 
   // dev 模式下设置 Dock 图标：macOS 会忽略 BrowserWindow 的 icon 选项，

@@ -10,14 +10,19 @@ import {
   InfoCircleOutlined,
   MessageOutlined,
   ProjectOutlined,
+  RobotOutlined,
   SettingOutlined,
   TeamOutlined,
+  ThunderboltOutlined,
 } from '@ant-design/icons'
 import { version } from '../package.json'
 import Repos from './pages/Repos.jsx'
 import DepGraphPage from './pages/DepGraph.jsx'
 import TapdPage from './pages/Tapd.jsx'
 import CrawlerPage from './pages/crawler/index.jsx'
+import AiPage from './pages/ai/index.jsx'
+import AiProvidersModal from './pages/ai/ProvidersModal.jsx'
+import AiSkillsModal from './pages/ai/SkillsModal.jsx'
 
 // 引用图仍为独立窗口（#/dep-graph?dir=...&name=...）：按 hash 分流渲染，不带主框架；
 // TAPD 工单 / 爬虫工作流已改为主窗口内左侧栏切换，不再各开独立窗口。
@@ -53,11 +58,12 @@ const theme = {
   },
 }
 
-// 左侧窄栏的三个主页面：同窗口切换（原 TAPD / 爬虫独立窗口已并入）
+// 左侧窄栏的四个主页面：同窗口切换（原 TAPD / 爬虫独立窗口已并入）
 const PAGES = [
   { key: 'repos', icon: <FolderOpenOutlined />, label: '本地项目' },
   { key: 'tapd', icon: <ProjectOutlined />, label: 'TAPD 工单' },
   { key: 'crawler', icon: <DeploymentUnitOutlined />, label: '爬虫工作流' },
+  { key: 'ai', icon: <RobotOutlined />, label: 'AI 开发' },
 ]
 
 // 左侧栏导航（毛玻璃质感）：图标按钮圆角方块，悬停浮起 + 浅底、选中主色底 +
@@ -91,8 +97,14 @@ function MainShell() {
   const [visited, setVisited] = useState({ repos: true })
   // 头像「更多」菜单的动作（弹窗等）都活在本地项目页里，页面挂载时注册 { run(key), editorLabel }
   const [menuApi, setMenuApi] = useState(null)
-  // 激活页索引：驱动侧栏左缘滑动指示条的位移
+  // 「AI 管理」/「Skill 管理」弹窗属于 AI 模块，由壳层直接持有
+  const [aiManageOpen, setAiManageOpen] = useState(false)
+  const [aiSkillsOpen, setAiSkillsOpen] = useState(false)
+  // 激活页索引：驱动侧栏左缘滑动指示条的位移。
+  // 导航项垂直居中排布，指示条锚点是整组的中点（奇数项恰为中间项，偶数项在两项之间），
+  // 页面数变化（如新增 AI 开发页）无需改这里。
   const NAV_IDX = Math.max(0, PAGES.findIndex((p) => p.key === page))
+  const NAV_ANCHOR = (PAGES.length - 1) / 2
 
   const switchTo = (key) => {
     setPage(key)
@@ -113,6 +125,8 @@ function MainShell() {
     { key: 'contacts', icon: <TeamOutlined />, label: '人员管理' },
     { key: 'groups', icon: <MessageOutlined />, label: '通知群管理' },
     { key: 'dingtalkTemplates', icon: <FileTextOutlined />, label: '信息模板管理' },
+    { key: 'aiProviders', icon: <RobotOutlined />, label: 'AI 管理' },
+    { key: 'aiSkills', icon: <ThunderboltOutlined />, label: 'Skill 管理' },
     { type: 'divider' },
     { key: 'localConfig', icon: <FolderOpenOutlined />, label: '本地配置' },
     { key: 'exportConfig', icon: <DownloadOutlined />, label: '导出配置' },
@@ -159,7 +173,20 @@ function MainShell() {
         <Dropdown
           placement="bottomLeft"
           trigger={['click']}
-          menu={{ items: menuItems, onClick: ({ key }) => menuApi?.run?.(key) }}
+          menu={{
+            items: menuItems,
+            onClick: ({ key }) => {
+              if (key === 'aiProviders') {
+                setAiManageOpen(true)
+                return
+              }
+              if (key === 'aiSkills') {
+                setAiSkillsOpen(true)
+                return
+              }
+              menuApi?.run?.(key)
+            },
+          }}
         >
           <Tooltip title="更多操作" placement="right">
             <Avatar
@@ -200,7 +227,8 @@ function MainShell() {
               background: 'linear-gradient(180deg, #ffb84d, #fa8c16)',
               boxShadow: '0 0 8px rgba(250,140,22,0.55)',
               // 按钮高 52 + 间距 10 → 步长 62；自身 -50% 居中后再按激活索引平移
-              transform: `translateY(calc(-50% + ${(NAV_IDX - 1) * 62}px))`,
+              // 按钮高 52 + 间距 10 → 步长 62；自身 -50% 居中后，按激活索引相对整组中点平移
+              transform: `translateY(calc(-50% + ${(NAV_IDX - NAV_ANCHOR) * 62}px))`,
               transition: 'transform .3s cubic-bezier(.4,0,.2,1)',
             }}
           />
@@ -256,7 +284,16 @@ function MainShell() {
             <CrawlerPage />
           </div>
         )}
+        {visited.ai && (
+          <div style={{ height: '100%', display: page === 'ai' ? 'block' : 'none' }}>
+            <AiPage />
+          </div>
+        )}
       </main>
+
+      {/* 头像菜单「AI 管理」/「Skill 管理」：AI 提供商绑定与 Skill 的增删改查 */}
+      <AiProvidersModal open={aiManageOpen} onClose={() => setAiManageOpen(false)} />
+      <AiSkillsModal open={aiSkillsOpen} onClose={() => setAiSkillsOpen(false)} />
     </div>
   )
 }

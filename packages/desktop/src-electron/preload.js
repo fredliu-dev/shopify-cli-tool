@@ -247,4 +247,59 @@ contextBridge.exposeInMainWorld('api', {
       return () => ipcRenderer.removeListener('crawler:table', listener)
     },
   },
+  // AI 开发项目：提供商绑定 / 项目与链接 CRUD / 聊天消息分页 / GLM 流式对话。
+  // 推送事件按 projectId 过滤自己的项目（同 repos:depGraphProgress 按 dir 过滤）。
+  ai: {
+    getConfig: () => ipcRenderer.invoke('ai:getConfig'),
+    saveProvider: (opts) => ipcRenderer.invoke('ai:saveProvider', opts),
+    removeProvider: (providerId) => ipcRenderer.invoke('ai:removeProvider', providerId),
+    testProvider: (opts) => ipcRenderer.invoke('ai:testProvider', opts),
+    projects: () => ipcRenderer.invoke('ai:projects'),
+    createProject: (opts) => ipcRenderer.invoke('ai:createProject', opts),
+    updateProject: (opts) => ipcRenderer.invoke('ai:updateProject', opts),
+    deleteProject: (id) => ipcRenderer.invoke('ai:deleteProject', id),
+    saveLink: (opts) => ipcRenderer.invoke('ai:saveLink', opts),
+    removeLink: (opts) => ipcRenderer.invoke('ai:removeLink', opts),
+    messages: (opts) => ipcRenderer.invoke('ai:messages', opts),
+    sendChat: (opts) => ipcRenderer.invoke('ai:sendChat', opts),
+    stopChat: (opts) => ipcRenderer.invoke('ai:stopChat', opts),
+    activeRun: (opts) => ipcRenderer.invoke('ai:activeRun', opts),
+    clearMessages: (opts) => ipcRenderer.invoke('ai:clearMessages', opts),
+    // 下载文档（docFormat 消息气泡入口）：保存对话框选位置写 .md，取消返回 { canceled: true }
+    saveDoc: (opts) => ipcRenderer.invoke('ai:saveDoc', opts),
+    // Skill：返回 { system, local }；系统只读，本地可增删改查（聊天 @ 只引用本地）
+    getSkills: () => ipcRenderer.invoke('ai:getSkills'),
+    saveSkill: (opts) => ipcRenderer.invoke('ai:saveSkill', opts),
+    removeSkill: (id) => ipcRenderer.invoke('ai:removeSkill', id),
+    // 项目仓库文件列表（相对路径数组），聊天输入「/」选择文件用
+    projectFiles: (opts) => ipcRenderer.invoke('ai:projectFiles', opts),
+    // Figma 访问令牌（保存前主进程校验；传空=解绑）
+    saveFigmaToken: (token) => ipcRenderer.invoke('ai:saveFigmaToken', token),
+    // 系统文件选择框（多选），返回绝对路径数组（取消返回 []）
+    pickFile: () => ipcRenderer.invoke('ai:pickFile'),
+    // 流式增量（{ projectId, runId, delta }）
+    onChatDelta: (cb) => {
+      const listener = (_e, p) => cb(p)
+      ipcRenderer.on('ai:chatDelta', listener)
+      return () => ipcRenderer.removeListener('ai:chatDelta', listener)
+    },
+    // 一次回复结束（{ projectId, runId, message }；message 为落盘的完整 assistant 消息，可能为 null）
+    onChatDone: (cb) => {
+      const listener = (_e, p) => cb(p)
+      ipcRenderer.on('ai:chatDone', listener)
+      return () => ipcRenderer.removeListener('ai:chatDone', listener)
+    },
+    // 一次回复失败（{ projectId, runId, error, message? }；message 为已落盘的部分内容，可能为 null）
+    onChatError: (cb) => {
+      const listener = (_e, p) => cb(p)
+      ipcRenderer.on('ai:chatError', listener)
+      return () => ipcRenderer.removeListener('ai:chatError', listener)
+    },
+    // 本地 Skill 列表变化（save/remove 后广播 { local }，聊天输入框 @ 数据源刷新）
+    onSkillsChanged: (cb) => {
+      const listener = (_e, p) => cb(p)
+      ipcRenderer.on('ai:skillsChanged', listener)
+      return () => ipcRenderer.removeListener('ai:skillsChanged', listener)
+    },
+  },
 })
